@@ -1,0 +1,28 @@
+{
+  "name": "amxsec",
+  "version": "1.0.0",
+  "description": "Educational static security scanner — find hidden vulnerabilities, simulate attacks, block unsafe PRs on GitHub",
+  "main": "index.js",
+  "bin": {
+    "amxsec": "./index.js"
+  },
+  "scripts": {
+    "scan":    "node index.js scan",
+    "exploit": "node index.js exploit",
+    "guard":   "node index.js guard",
+    "test":    "node index.js scan"
+  },
+  "keywords": [
+    "security",
+    "static-analysis",
+    "vulnerability-scanner",
+    "sql-injection",
+    "xss",
+    "owasp",
+    "education",
+    "github-actions"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {}
+}

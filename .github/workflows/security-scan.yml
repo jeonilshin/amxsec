@@ -1,0 +1,40 @@
+name: amxsec — Security Scan
+
+# ─── When does this run? ──────────────────────────────────────────────────────
+# Every time someone pushes to main OR opens/updates a Pull Request
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+permissions:
+  contents: read        # only needs to read your code — nothing else
+
+# ─── The job ─────────────────────────────────────────────────────────────────
+jobs:
+  security-scan:
+    name: Scan for vulnerabilities
+    runs-on: ubuntu-latest   # GitHub spins up a fresh Linux VM for every run
+
+    steps:
+      # 1. Download the code from the branch that triggered this run
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # 2. Install Node.js on that VM
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      # 3. Install the scanner's own dependencies (axios etc.)
+      - name: Install dependencies
+        run: npm install
+
+      # 4. Run the scan — this is the key step
+      #    node index.js scan exits with code 0  (no issues)  → step ✅  → PR can merge
+      #    node index.js scan exits with code 1  (issues found) → step ❌ → PR is BLOCKED
+      - name: Run amxsec security scan
+        run: node index.js scan ./target

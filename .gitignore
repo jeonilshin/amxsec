@@ -1,0 +1,6 @@
+node_modules/
+report.txt
+.env
+*.env.local
+*.bak
+demo/
