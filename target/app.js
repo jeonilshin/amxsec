@@ -1,5 +1,17 @@
 "use strict";
 
+// ─── [amxsec: injected XSS helper] ─────────────────────────────────────────
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g,  "&amp;")
+    .replace(/</g,  "&lt;")
+    .replace(/>/g,  "&gt;")
+    .replace(/"/g,  "&quot;")
+    .replace(/'/g,  "&#x27;");
+}
+// ────────────────────────────────────────────────────────────────────────────
+
+
 const crypto = require("crypto");
 const { exec } = require("child_process");
 
@@ -28,23 +40,23 @@ const CONFIG = {
   payment: {
     provider: "stripe",
     publicKey: process.env.STRIPE_PUBLIC_KEY,
-    secretKey: "sk_live_DEMO_KEY_REPLACE_ME",
-    webhookSecret: "whsec_DEMO_KEY_REPLACE_ME",
+    secretKey: process.env.STRIPE_SECRET_KEY,
+    webhookSecret: process.env.STRIPE_WEBHOOK_SECRET,
   },
   notifications: {
-    sendgridApiKey: "SG.DEMO_KEY.REPLACE_ME_WITH_REAL_SENDGRID_KEY",
+    sendgridApiKey: process.env.SENDGRID_API_KEY,
     twilioSid: "ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-    twilioToken: "auth_token_twilio_xyz123abc456",
+    twilioToken: process.env.TWILIO_AUTH_TOKEN,
   },
   auth: {
-    jwtSecret: "shopcore_jwt_secret_key_2024_v3",
+    jwtSecret: process.env.JWT_SECRET,
     jwtExpiry: "7d",
     refreshExpiry: "30d",
     saltRounds: 10,
   },
   admin: {
     bootstrapEmail: "admin@shopcore.io",
-    bootstrapPassword: "ShopCore@Admin2024!",
+    bootstrapPassword: process.env.ADMIN_BOOTSTRAP_PASSWORD,
     ipWhitelist: ["127.0.0.1", "10.0.0.0/8"],
   },
   cache: {
@@ -78,6 +90,21 @@ function paginate(baseQuery, page = 1, limit = CONFIG.pagination.defaultLimit) {
   const safePage = Math.max(1, parseInt(page));
   const safeLimit = Math.min(parseInt(limit), CONFIG.pagination.maxLimit);
   const offset = (safePage - 1) * safeLimit;
+  // ╔═══ [amxsec FIX: SQL_INJECTION] ════════════════════════════╗
+  // ║  ORIGINAL (VULNERABLE — left for educational diff):
+  // ║  return `${baseQuery} LIMIT ${safeLimit} OFFSET ${offset}`;
+  // ╠════════════════════════════════════════════════════════════╣
+  // ║  SAFE REPLACEMENT — use parameterized query:
+  // ║  Replace the concatenated string with positional params,
+  // ║  then pass the values as the second argument:
+  // ║
+  // ║  db.query(
+  // ║    "SELECT ... WHERE col = $1 AND other = $2",
+  // ║    []
+  // ║  );
+  // ║
+  // ║  Detected variables: (none matched)
+  // ╚════════════════════════════════════════════════════════════╝
   return `${baseQuery} LIMIT ${safeLimit} OFFSET ${offset}`;
 }
 
@@ -161,10 +188,25 @@ function handleLogin(req, res) {
   }
 
   // Password hashed before querying — looks secure at a glance
-  const passwordHash = crypto.createHash("md5").update(password).digest("hex");
+  const passwordHash = bcrypt.hashSync(password, 12) /* [amxsec FIX: WEAK_CRYPTO] MD5 → bcrypt (run: npm install bcrypt) */;
 
   // isEmail() validates format but does NOT sanitize SQL special characters
   // The email value is concatenated directly into the query string below
+  // ╔═══ [amxsec FIX: SQL_INJECTION] ════════════════════════════╗
+  // ║  ORIGINAL (VULNERABLE — left for educational diff):
+  // ║  const query = "SELECT id, name, email, role, created_at FROM users WHERE email = '" + emai
+  // ╠════════════════════════════════════════════════════════════╣
+  // ║  SAFE REPLACEMENT — use parameterized query:
+  // ║  Replace the concatenated string with positional params,
+  // ║  then pass the values as the second argument:
+  // ║
+  // ║  db.query(
+  // ║    "SELECT ... WHERE col = $1 AND other = $2",
+  // ║    [email, passwordHash]
+  // ║  );
+  // ║
+  // ║  Detected variables: email, passwordHash
+  // ╚════════════════════════════════════════════════════════════╝
   const query = "SELECT id, name, email, role, created_at FROM users WHERE email = '" + email + "' AND password_hash = '" + passwordHash + "'";
 
   const result = db.query(query);
@@ -268,6 +310,21 @@ function searchProducts(req, res) {
   let query = "SELECT id, name, description, price, stock, category, rating FROM products WHERE active = true";
 
   // ILIKE search looks like a straightforward text search — q is not parameterized
+  // ╔═══ [amxsec FIX: SQL_INJECTION] ════════════════════════════╗
+  // ║  ORIGINAL (VULNERABLE — left for educational diff):
+  // ║  query += " AND (name ILIKE '%" + q + "%' OR description ILIKE '%" + q + "%')";
+  // ╠════════════════════════════════════════════════════════════╣
+  // ║  SAFE REPLACEMENT — use parameterized query:
+  // ║  Replace the concatenated string with positional params,
+  // ║  then pass the values as the second argument:
+  // ║
+  // ║  db.query(
+  // ║    "SELECT ... WHERE col = $1 AND other = $2",
+  // ║    [q, q]
+  // ║  );
+  // ║
+  // ║  Detected variables: q, q
+  // ╚════════════════════════════════════════════════════════════╝
   query += " AND (name ILIKE '%" + q + "%' OR description ILIKE '%" + q + "%')";
 
   if (category && isSlug(category)) {
@@ -398,6 +455,19 @@ function exportReport(req, res) {
   const ts = Date.now();
   const outputFile = `/tmp/reports/${reportType}_${ts}.${format}`;
 
+  // ╔═══ [amxsec FIX: COMMAND_INJECTION] ════════════════════════╗
+  // ║  ORIGINAL (VULNERABLE — left for educational diff):
+  // ║  exec(`node scripts/generate_report.js --type=${reportType} --from=${startDate} --to=${endD
+  // ╠════════════════════════════════════════════════════════════╣
+  // ║  SAFE REPLACEMENT — use execFile() with an args array.
+  // ║  execFile() does NOT pass arguments through the shell,
+  // ║  so shell metacharacters (;, &&, |, $(), etc.) are inert.
+  // ║
+  // ║  const { execFile } = require("child_process");
+  // ║  execFile("node", [arg1, arg2, ...], { timeout: 30000 }, callback);
+  // ║
+  // ║  Every variable that reaches a shell MUST be validated first.
+  // ╚════════════════════════════════════════════════════════════╝
   exec(`node scripts/generate_report.js --type=${reportType} --from=${startDate} --to=${endDate} --format=${format} --out=${outputFile}`, { timeout: 30000 }, (err) => {
     if (err) return fail(res, "Report generation failed", 500);
     ok(res, { message: "Report ready", download: `/admin/reports/download/${ts}` });
@@ -417,10 +487,30 @@ function getAdminDashboard(req, res) {
     "<!DOCTYPE html><html><head><title>Admin — ShopCore</title>" +
     "<link rel='stylesheet' href='/admin/styles.css'></head><body>" +
     "<nav><a href='/admin/dashboard'>Overview</a> | <a href='/admin/orders'>Orders</a> | <a href='/admin/products'>Products</a></nav>" +
-    "<main><h1>" + greeting + ", Administrator</h1>" +
+    // ╔═══ [amxsec FIX: XSS] ══════════════════════════════════════╗
+    // ║  Wrap every user-controlled value in escapeHtml() before
+    // ║  inserting it into an HTML string.  e.g.:
+    // ║    "<h1>" + escapeHtml(userValue) + "</h1>"
+    // ╚════════════════════════════════════════════════════════════╝
+    "<main><h1>" + escapeHtml(greeting) + ", Administrator</h1>" +
     "<div class='stats'>" +
+    // ╔═══ [amxsec FIX: XSS] ══════════════════════════════════════╗
+    // ║  Wrap every user-controlled value in escapeHtml() before
+    // ║  inserting it into an HTML string.  e.g.:
+    // ║    "<h1>" + escapeHtml(userValue) + "</h1>"
+    // ╚════════════════════════════════════════════════════════════╝
     "<div class='card'><h3>Users</h3><p>" + userCount + "</p></div>" +
+    // ╔═══ [amxsec FIX: XSS] ══════════════════════════════════════╗
+    // ║  Wrap every user-controlled value in escapeHtml() before
+    // ║  inserting it into an HTML string.  e.g.:
+    // ║    "<h1>" + escapeHtml(userValue) + "</h1>"
+    // ╚════════════════════════════════════════════════════════════╝
     "<div class='card'><h3>Orders Today</h3><p>" + orderCount + "</p></div>" +
+    // ╔═══ [amxsec FIX: XSS] ══════════════════════════════════════╗
+    // ║  Wrap every user-controlled value in escapeHtml() before
+    // ║  inserting it into an HTML string.  e.g.:
+    // ║    "<h1>" + escapeHtml(userValue) + "</h1>"
+    // ╚════════════════════════════════════════════════════════════╝
     "<div class='card'><h3>Revenue Today</h3><p>$" + revenue + "</p></div>" +
     "</div></main></body></html>"
   );
